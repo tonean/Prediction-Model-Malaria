@@ -68,20 +68,14 @@ class WorldClimProcessor:
         dict
             Dictionary with categories of files found
         """
-        precipitation_files = glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "precipitation", "wc2.1_10m_prec_0[2-9].tif"), recursive=True) + \
-                            glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "precipitation", "wc2.1_10m_prec_1[0-2].tif"), recursive=True)
-
-        temperature_files = glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "average_temperature", "wc2.1_10m_tavg_0[2-9].tif"), recursive=True) + \
-                            glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "average_temperature", "wc2.1_10m_tavg_1[0-2].tif"), recursive=True) + \
-                          glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "minimum_temperature", "wc2.1_10m_tmin_0[2-9].tif"), recursive=True) + \
-                            glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "minimum_temperature", "wc2.1_10m_tmin_1[0-2].tif"), recursive=True) + \
-                          glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "maximum_temperature", "wc2.1_10m_tmax_0[2-9].tif"), recursive=True) + \
-                            glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "maximum_temperature", "wc2.1_10m_tmax_1[0-2].tif"), recursive=True)
-
-        bioclim_files = glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "bioclimatic_variables", "wc2.1_10m_wind_0[2-9].tif"), recursive=True) + \
-                        glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "bioclimatic_variables", "wc2.1_10m_wind_1[0-2].tif"), recursive=True)
-
-        elevation_files = glob.glob(os.path.join("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction", "data", "solar_radiation", "wc2.1_10m_srad_1[0-2].tif"), recursive=True) 
+        # Update base paths to match your directory structure
+        precipitation_path = "/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/precipitation"
+        temperature_path = "/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/average_temperature"
+        
+        precipitation_files = glob.glob(os.path.join(precipitation_path, "wc2.1_10m_prec_*.tif"))
+        temperature_files = glob.glob(os.path.join(temperature_path, "wc2.1_10m_tavg_*.tif"))
+        bioclim_files = glob.glob(os.path.join(self.data_dir, "**/*bio*.tif"), recursive=True)
+        elevation_files = glob.glob(os.path.join(self.data_dir, "**/*elev*.tif"), recursive=True)
         
         results = {
             "precipitation": precipitation_files,
@@ -90,90 +84,76 @@ class WorldClimProcessor:
             "elevation": elevation_files
         }
         
-        print("WorldClim files found:")
+        print("\nWorldClim files found:")
         for category, files in results.items():
-            print(f"  {category}: {len(files)} files")
+            print(f"\n{category.upper()}:")
             if len(files) > 0:
-                print(f"    Example: {os.path.basename(files[0])}")
+                for f in files[:3]:  # Show first 3 files of each type
+                    print(f"  - {os.path.basename(f)}")
+                if len(files) > 3:
+                    print(f"  ... and {len(files)-3} more files")
+            else:
+                print("  No files found")
         
         return results
     
-    def extract_data_for_countries(self, countries_shapefile, climate_file, output_csv=None):
+    def extract_data_for_countries(self, countries_shapefile, climate_file, output_csv=None, min_area_threshold=0.0001):
         """
         Extract climate data for a set of countries from a WorldClim GeoTIFF file.
-        
-        Parameters:
-        -----------
-        countries_shapefile : str
-            Path to a shapefile containing country boundaries
-        climate_file : str
-            Path to a WorldClim GeoTIFF file
-        output_csv : str, optional
-            Path to save the output CSV file
-            
-        Returns:
-        --------
-        pd.DataFrame
-            DataFrame with extracted climate data for each country
+        Skips very small territories and handles them appropriately.
         """
-        print(f"Extracting data from {os.path.basename(climate_file)} for countries in {countries_shapefile}")
+        print(f"Extracting data from {os.path.basename(climate_file)}")
         
         countries = gpd.read_file(countries_shapefile)
         
+        # Filter out very small territories
+        valid_countries = countries[countries.geometry.area > min_area_threshold]
+        print(f"Processing {len(valid_countries)} countries (excluded {len(countries) - len(valid_countries)} small territories)")
+        
         with rasterio.open(climate_file) as src:
-            variable_name = os.path.basename(climate_file).split('_')[0]  # e.g., 'prec', 'tavg'
+            variable_name = os.path.basename(climate_file).split('_')[0]
             
-            # Get month number if it's a monthly file
             month = None
             filename = os.path.basename(climate_file)
             if '_' in filename and filename.split('_')[1].replace('.tif', '').isdigit():
                 month = int(filename.split('_')[1].replace('.tif', ''))
             
             results = []
-            for idx, country in countries.iterrows():
+            for idx, country in valid_countries.iterrows():
                 country_name = country['NAME'] if 'NAME' in country else country['name'] if 'name' in country else f"Country_{idx}"
                 country_code = country['ISO'] if 'ISO' in country else country['iso'] if 'iso' in country else f"Code_{idx}"
                 
                 try:
                     geom = [mapping(country.geometry)]
-                    
                     out_image, out_transform = mask(src, geom, crop=True, nodata=src.nodata)
                     
                     values = out_image[0]
                     valid_values = values[values != src.nodata] if src.nodata is not None else values.flatten()
                     
                     if len(valid_values) > 0:
-                        mean_value = np.mean(valid_values)
-                        median_value = np.median(valid_values)
-                        min_value = np.min(valid_values)
-                        max_value = np.max(valid_values)
-                        
                         results.append({
                             'Country': country_name,
                             'ISO': country_code,
                             'Variable': variable_name,
                             'Month': month,
-                            'Mean': mean_value,
-                            'Median': median_value,
-                            'Min': min_value,
-                            'Max': max_value,
+                            'Mean': np.mean(valid_values),
+                            'Median': np.median(valid_values),
+                            'Min': np.min(valid_values),
+                            'Max': np.max(valid_values),
                             'Count': len(valid_values)
                         })
-                    else:
-                        print(f"No valid data for {country_name}")
                 
                 except Exception as e:
-                    print(f"Error processing {country_name}: {e}")
+                    print(f"Skipping {country_name}: {str(e)}")
             
             results_df = pd.DataFrame(results)
             
             if output_csv:
                 results_df.to_csv(output_csv, index=False)
-                print(f"Results saved to {output_csv}")
             
             return results_df
     
-    def process_all_monthly_files(self, countries_shapefile, variable_pattern="prec_10m", output_dir=None):
+    def process_all_monthly_files(self, countries_shapefile, variable_pattern="prec", output_dir=None):
         """
         Process all monthly files for a specific climate variable.
         
@@ -182,7 +162,7 @@ class WorldClimProcessor:
         countries_shapefile : str
             Path to a shapefile containing country boundaries
         variable_pattern : str
-            Pattern to match specific climate files, e.g., "prec_10m"
+            Pattern to match specific climate files, e.g., "prec" or "tavg"
         output_dir : str, optional
             Directory to save output CSV files
             
@@ -194,8 +174,16 @@ class WorldClimProcessor:
         if output_dir:
             os.makedirs(output_dir, exist_ok=True)
         
-        pattern = os.path.join(self.data_dir, f"**/{variable_pattern}_*.tif")
-        files = glob.glob(pattern, recursive=True)
+        # Update the pattern to match your file naming convention
+        if variable_pattern == "prec":
+            base_dir = "/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/precipitation"
+        elif variable_pattern == "tavg":
+            base_dir = "/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/average_temperature"
+        else:
+            base_dir = self.data_dir
+        
+        pattern = os.path.join(base_dir, f"wc2.1_10m_{variable_pattern}_*.tif")
+        files = glob.glob(pattern)
         
         if not files:
             print(f"No files found matching pattern {pattern}")
@@ -414,42 +402,70 @@ class WorldClimProcessor:
         return pd.DataFrame(results)
     
     def combine_climate_features_with_malaria_data(self, climate_features, malaria_data, 
-                                                 country_col='Country', year_col='Year'):
+                                            country_col='Country/area', case_type='Presumed and confirmed'):
         """
-        Combine climate features with malaria case data.
-        
-        Parameters:
-        -----------
-        climate_features : pd.DataFrame
-            DataFrame with climate features
-        malaria_data : pd.DataFrame
-            DataFrame with malaria case data
-        country_col : str
-            Name of the country column in both DataFrames
-        year_col : str
-            Name of the year column in both DataFrames
-            
-        Returns:
-        --------
-        pd.DataFrame
-            Combined DataFrame with malaria and climate data
+        Combine climate features with malaria case data from wide format
+        (where years are columns).
         """
-        combined_data = malaria_data.copy()
-        
+        # Make copies of input data
         climate_features_copy = climate_features.copy()
         
-        if country_col != 'Country':
+        # Check if country column names match
+        if 'Country' in climate_features_copy.columns and country_col != 'Country':
             climate_features_copy.rename(columns={'Country': country_col}, inplace=True)
         
-        if year_col != 'Year':
-            climate_features_copy.rename(columns={'Year': year_col}, inplace=True)
+        if country_col not in malaria_data.columns:
+            raise ValueError(f"Column '{country_col}' not found in malaria data")
         
-        merge_cols = [country_col, year_col]
-        combined_data = pd.merge(combined_data, climate_features_copy, on=merge_cols, how='left')
+        # Create an empty list to hold the processed data
+        combined_rows = []
+        
+        # Get year columns from malaria data (assuming they're numeric)
+        year_columns = [col for col in malaria_data.columns if str(col).isdigit() or 
+                    (isinstance(col, str) and col.isdigit())]
+        
+        print(f"Found year columns: {year_columns}")
+        
+        # For each country in the malaria data
+        for _, country_row in malaria_data.iterrows():
+            # Skip rows that don't have the case type we're looking for
+            if case_type not in str(country_row.iloc[0]):  # Check if case_type is in the first column
+                continue
+                
+            country_name = country_row[country_col]
+            
+            # For each year column
+            for year_col in year_columns:
+                year = int(year_col)
+                cases = country_row[year_col]
+                
+                # Skip if no case data
+                if pd.isna(cases):
+                    continue
+                    
+                # Find matching climate data for this country and year
+                climate_data = climate_features_copy[
+                    (climate_features_copy[country_col] == country_name) & 
+                    (climate_features_copy['Year'] == year)
+                ]
+                
+                if len(climate_data) == 0:
+                    continue
+                    
+                # Create a new row with malaria cases and climate data
+                new_row = {'Country/area': country_name, 'Year': year, 'malaria_cases': cases}
+                
+                # Add all climate features to the new row
+                for col in climate_data.columns:
+                    if col not in [country_col, 'Year', 'ISO']:
+                        new_row[col] = climate_data[col].iloc[0]
+                
+                combined_rows.append(new_row)
+        
+        # Create a DataFrame from the processed rows
+        combined_data = pd.DataFrame(combined_rows)
         
         print(f"Combined data shape: {combined_data.shape}")
-        print(f"Number of climate features added: {len(climate_features_copy.columns) - len(merge_cols)}")
-        
         return combined_data
     
     def visualize_climate_variable(self, climate_data, variable, countries_shapefile=None):
@@ -550,19 +566,16 @@ class MalariaPredictionModel:
         # Calculate outbreak threshold
         self.outbreak_threshold = np.percentile(data[target_col], self.outbreak_threshold_percentile)
         
-        # Convert target to binary (1 for outbreak, 0 for no outbreak)
         y = (data[target_col] > self.outbreak_threshold).astype(int)
         
         return X_scaled, y
     
     def train(self, X, y, test_size=0.2, random_state=42):
         """Train the outbreak prediction model"""
-        # Split the data
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=test_size, random_state=random_state
         )
         
-        # Initialize and train the model
         self.model = RandomForestClassifier(
             n_estimators=100,
             max_depth=None,
@@ -658,81 +671,61 @@ class MalariaPredictionModel:
         # Save map
         m.save('outbreak_predictions.html')
 
-# Example usage
+
 if __name__ == "__main__":
-    # Initialize the processor
-    processor = WorldClimProcessor()
+    # Initialize processor
+    processor = WorldClimProcessor(data_dir="worldclim_data")
     
-    # Extract WorldClim zip files if needed
-    # processor.extract_zip_files("downloads")
+    # Process climate data
+    countries_shapefile = "/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/ne_10m_admin_0_countries/ne_10m_admin_0_countries.shp"
     
-    # List available files
-    files = processor.list_available_files()
-    
-    # Assuming you have a countries shapefile (if not, you can download from Natural Earth)
-    countries_shapefile = "/Users/toneanmorgan/Desktop/ne_10m_admin_0_countries/ne_10m_admin_0_countries.shp"
-    
-    # Process monthly precipitation data
+    # Process precipitation data
     prec_data = processor.process_all_monthly_files(
         countries_shapefile=countries_shapefile,
-        variable_pattern="prec_10m",
-        output_dir="processed_climate_data"
+        variable_pattern="prec",
+        output_dir="processed_data"
     )
     
-    # Process monthly temperature data
+    # Process temperature data
     temp_data = processor.process_all_monthly_files(
         countries_shapefile=countries_shapefile,
-        variable_pattern="tavg_10m",
-        output_dir="processed_climate_data"
+        variable_pattern="tavg",
+        output_dir="processed_data"
     )
     
-    # Process bioclim data
-    bioclim_data = processor.process_bioclim_files(
-        countries_shapefile=countries_shapefile,
-        resolution="10m",
-        output_dir="processed_climate_data"
-    )
+    # Create annual features
+    climate_features = None
+    if prec_data is not None and temp_data is not None:
+        prec_features = processor.create_annual_climate_features(prec_data)
+        temp_features = processor.create_annual_climate_features(temp_data)
+        climate_features = pd.merge(prec_features, temp_features, on=['Country', 'ISO', 'Year'])
     
-    # Create annual climate features
-    if prec_data is not None:
-        annual_prec_features = processor.create_annual_climate_features(prec_data)
-        annual_prec_features.to_csv("processed_climate_data/annual_precipitation_features.csv", index=False)
+    # Load malaria data
+    malaria_data = pd.read_excel("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/malaria_data.xlsx")
     
-    if temp_data is not None:
-        annual_temp_features = processor.create_annual_climate_features(temp_data)
-        annual_temp_features.to_csv("processed_climate_data/annual_temperature_features.csv", index=False)
-    
-    # Combine all climate features
-    all_features_list = []
-    
-    if 'annual_prec_features' in locals():
-        all_features_list.append(annual_prec_features)
-    
-    if 'annual_temp_features' in locals():
-        all_features_list.append(annual_temp_features)
-    
-    if all_features_list:
-        all_climate_features = pd.merge(all_features_list[0], all_features_list[1], on=['Country', 'ISO', 'Year'])
-        all_climate_features.to_csv("processed_climate_data/all_climate_features.csv", index=False)
+    # Combine climate features with malaria data
+    if climate_features is not None and len(malaria_data) > 0:
+        combined_data = processor.combine_climate_features_with_malaria_data(
+            climate_features, malaria_data
+        )
         
-    # Combine climate features with historical malaria data
-    combined_data = pd.read_csv("/Users/toneanmorgan/Desktop/Malaria_Model_Prediction/data/malaria_data.xlsx")
-
-    
-    # Add location data
-    locations = pd.read_csv("location_data.csv")  # Need latitude/longitude for each location
-    
-    # Initialize and train the model
-    predictor = MalariaPredictionModel(outbreak_threshold_percentile=90)
-    
-    X, y = predictor.prepare_features(combined_data, target_col='malaria_cases')
-    
-    # Train the model
-    metrics = predictor.train(X, y)
-    print("Model Performance:", metrics)
-    
-    # Make predictions for new data
-    new_data = pd.read_csv("new_climate_data.csv")
-    predictions = predictor.predict_outbreaks(new_data, locations)
-    
-    predictor.visualize_predictions(predictions)
+        # Train the model
+        predictor = MalariaPredictionModel(outbreak_threshold_percentile=90)
+        X, y = predictor.prepare_features(combined_data, target_col='Presumed and confirmed')
+        metrics = predictor.train(X, y)
+        
+        print("\nModel Performance Metrics:")
+        print(f"Test Accuracy: {metrics['test_accuracy']:.3f}")
+        print(f"Precision: {metrics['precision']:.3f}")
+        print(f"Recall: {metrics['recall']:.3f}")
+        print(f"F1 Score: {metrics['f1']:.3f}")
+        
+        print("\nTop 5 Most Important Features:")
+        sorted_features = sorted(metrics['feature_importance'].items(), 
+                               key=lambda x: x[1], reverse=True)[:5]
+        for feature, importance in sorted_features:
+            print(f"{feature}: {importance:.3f}")
+        
+        # Save the model
+        joblib.dump(predictor, "malaria_prediction_model.pkl")
+        print("\nModel saved as 'malaria_prediction_model.pkl'")
